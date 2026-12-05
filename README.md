@@ -12,10 +12,11 @@ open, so results can't be inflated by accidentally peeking at the future.
 Built-in strategies: `buy_and_hold`, `sma_cross`, `rsi_mean_reversion`,
 `bollinger_breakout`, `bollinger_breakout_short`, `voltarget_buyhold`,
 `trend_voltarget`, `ts_momentum`, `zscore_meanrev`, `ensemble`,
-`juggernaut`. The middle five support continuous (not just -1/0/1) position
-sizing for volatility-targeted and leveraged exposure -- see
-[`docs/vol_target_research.md`](docs/vol_target_research.md) for a pre-2020
-research pass that benchmarks them against average hedge fund returns.
+`juggernaut`, `colossus`. The middle five support continuous (not just
+-1/0/1) position sizing for volatility-targeted and leveraged exposure --
+see [`docs/vol_target_research.md`](docs/vol_target_research.md) for a
+pre-2020 research pass that benchmarks them against average hedge fund
+returns.
 
 **`juggernaut`** is the lab's magnum opus so far: constant leverage, always
 long, no trend filter or vol targeting at all. It was the only design (out
@@ -28,7 +29,20 @@ both ways -- see [`docs/win_rate_research.md`](docs/win_rate_research.md)
 for the full methodology, the designs that were rejected, and the
 tail-risk numbers before using `leverage` above the 1.5 default.
 
-To run Juggernaut automatically against a real, updating market (a paper
+**`colossus`** goes a step further: same 1.5x floor as Juggernaut (never
+*less* exposed, bar for bar), plus a leverage ratchet that permanently adds
+more exposure on top -- never below -- each time the trial's own smoothed
+cumulative gain crosses another threshold, capped at 2.0x. On the same
+2,336-trial harness, it beats plain buy-and-hold's total return on ~87% of
+trials *and* beats Juggernaut(1.5)'s own total return on ~82% of those same
+trials -- it is not just "more leverage" (magnitude alone was shown not to
+change which trials win); it wins by adding exposure selectively, after a
+trial is already compounding gains. It also loses by more than Juggernaut
+in the one real crash window tested, for the same reason in reverse -- see
+[`docs/colossus_research.md`](docs/colossus_research.md) for the full
+methodology and that trade-off.
+
+To run Colossus automatically against a real, updating market (a paper
 -- fake-money, by default -- Alpaca account) instead of only backtesting
 it, see [`docs/live_trading.md`](docs/live_trading.md).
 

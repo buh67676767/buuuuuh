@@ -418,6 +418,78 @@ class Juggernaut(Strategy):
         return pd.Series(self.leverage, index=df.index)
 
 
+class Colossus(Strategy):
+    """Juggernaut's floor, plus a leverage ratchet that only ever adds
+    exposure on top of it -- never below.
+
+    Motivated directly by the two findings in
+    [`docs/win_rate_research.md`](../docs/win_rate_research.md): (1) any
+    mechanism that ever drops exposure below a constant-leverage baseline
+    costs win rate against buy-and-hold, since most real (ticker,
+    multi-year-window) trials are uptrends and de-risking gives back upside
+    on trades headed to a win regardless; (2) leverage magnitude is a pure
+    severity dial, not a win-rate dial. Colossus never goes below
+    `base_leverage` (Juggernaut's own default), so bar-for-bar it is never
+    *less* exposed than Juggernaut. On top of that floor it tracks a
+    `smooth_window`-day rolling mean of price (to ignore single-bar noise)
+    and its cumulative gain from the start of the trial; every time that
+    smoothed gain's running peak crosses another `step_gain` threshold, it
+    permanently unlocks one more `step` of leverage for the rest of the
+    trial, capped at `max_leverage`. It never unlocks a step back down --
+    only a fresh trial (a fresh call to `generate_signals`) resets it.
+
+    This is a real trade-off, not a free lunch, and a different one than
+    Juggernaut's: because the ratchet only unlocks on realized, smoothed
+    gains, it is already carrying extra leverage once a rally finally rolls
+    over into a selloff -- on the worst stress window tested (SPY,
+    2007-01-03 to 2008-12-31, the heart of the 2008 crash), Colossus lost
+    -63.1% versus Juggernaut(1.5)'s -50.3% on that exact window, because it
+    had ratcheted up leverage during 2007's run-up before the crash hit
+    (still better than running Juggernaut itself at a flat 2.0x: -67.0% on
+    the same window). `max_leverage=2.0` was chosen specifically to keep
+    that worst case bounded close to (not below) Juggernaut(2.0)'s own
+    stress-tested loss, rather than chasing a higher ratchet ceiling.
+
+    Measured head-to-head on the same (ticker, window) trial harness used to
+    validate Juggernaut (see `scripts/colossus_validation.py`): beats plain
+    `buy_and_hold`'s total return on ~87% of pooled trials (vs. Juggernaut's
+    own ~90-91%) and beats `Juggernaut(1.5)`'s own total return on ~82% of
+    those same trials -- i.e. it is not simply "more leverage" (leverage
+    magnitude alone was already shown not to change *which* trials win), it
+    wins the majority of direct, same-trial comparisons against Juggernaut
+    by adding exposure precisely where Juggernaut never does: after a trial
+    has already started compounding gains. The cost is a few points of win
+    rate against buy-and-hold versus Juggernaut's own number, and a worse
+    (though still bounded) crash-window loss -- see
+    `docs/colossus_research.md` for the full trial breakdown.
+    """
+
+    def __init__(
+        self,
+        base_leverage: float = 1.5,
+        step_gain: float = 0.10,
+        step: float = 0.2,
+        max_leverage: float = 2.0,
+        smooth_window: int = 10,
+    ):
+        self.base_leverage = base_leverage
+        self.step_gain = step_gain
+        self.step = step
+        self.max_leverage = max_leverage
+        self.smooth_window = smooth_window
+        self.name = f"colossus_{base_leverage}_{step_gain}_{step}_{max_leverage}"
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.Series:
+        close = df["close"]
+        smoothed = close.rolling(self.smooth_window).mean().fillna(close)
+        cum_gain = smoothed / smoothed.iloc[0] - 1.0
+        peak_gain = cum_gain.cummax().to_numpy()
+        steps_unlocked = np.maximum(0, (peak_gain // self.step_gain)).astype(int)
+        np.maximum.accumulate(steps_unlocked, out=steps_unlocked)
+        leverage = np.minimum(self.base_leverage + steps_unlocked * self.step, self.max_leverage)
+        return pd.Series(leverage, index=df.index)
+
+
 STRATEGY_REGISTRY = {
     "buy_and_hold": lambda **kw: BuyAndHold(),
     "sma_cross": lambda **kw: SmaCross(**kw),
@@ -430,4 +502,5 @@ STRATEGY_REGISTRY = {
     "zscore_meanrev": lambda **kw: ZScoreMeanReversion(**kw),
     "ensemble": lambda **kw: Ensemble(**kw),
     "juggernaut": lambda **kw: Juggernaut(**kw),
+    "colossus": lambda **kw: Colossus(**kw),
 }

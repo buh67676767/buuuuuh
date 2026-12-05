@@ -1,0 +1,48 @@
+name: Colossus Alpaca Rebalance
+
+# Runs src/live_trading.py once a day against the Alpaca PAPER account
+# configured via repo secrets, rebalancing to Colossus's current target
+# leverage. Unlike Juggernaut, Colossus's leverage ratchets up over time
+# based on cumulative gain since this account started trading a symbol --
+# that anchor date lives in data/colossus_live_state.json, which this
+# workflow must commit back to the repo after every run (a GitHub-hosted
+# runner is thrown away after the job ends, so anything not committed is
+# lost, and the ratchet would silently reset to base_leverage every single
+# day instead of accumulating). See docs/live_trading.md.
+
+on:
+  schedule:
+    # 15:00 UTC daily -- safely after the 9:30am ET market open in either
+    # daylight-saving regime (US and EU don't switch DST on the same date,
+    # so the exact UTC offset for 9:30am ET shifts by an hour for a couple
+    # of weeks each spring/fall), and well before the 4pm ET close.
+    # src/live_trading.py itself checks Alpaca's market clock and no-ops
+    # harmlessly on weekends/holidays or if it ever runs before the open.
+    - cron: "0 15 * * *"
+  workflow_dispatch: {} # lets you trigger a run manually from the Actions tab
+
+permissions:
+  contents: write # needed to commit data/colossus_live_state.json back
+
+jobs:
+  rebalance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Rebalance to target leverage
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        run: python -m src.live_trading --symbol SPY
+      - name: Persist Colossus ratchet state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/colossus_live_state.json
+          git diff --staged --quiet || git commit -m "Update Colossus live-trading state [skip ci]"
+          git push

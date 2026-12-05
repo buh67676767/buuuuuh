@@ -1,13 +1,24 @@
-"""Automated live (paper, by default) trading for `Juggernaut` on Alpaca.
+"""Automated live (paper, by default) trading for `Colossus` on Alpaca.
 
-Juggernaut has no entry/exit logic -- its target is always `leverage *
-equity` held in one symbol (see `src/strategies.py::Juggernaut`). There is
-nothing to run continuously: this module checks the account once, compares
-the current position's dollar value to that target, and places at most one
-rebalancing order if it has drifted more than `rebalance_band` of equity.
-Run it on a schedule (Windows Task Scheduler; see README) once a trading
-day -- the same cadence the strategy was designed and backtested at (daily
-bars). See docs/live_trading.md for the full setup guide.
+Unlike `Juggernaut` (constant leverage, nothing to compute), `Colossus`'s
+target leverage changes over time: it starts at `base_leverage` and
+ratchets permanently upward as its own smoothed cumulative gain crosses
+`step_gain` thresholds, capped at `max_leverage` (see
+`src/strategies.py::Colossus`). That "cumulative gain since the start" has
+to be measured from *somewhere* -- in a backtest it's the first bar of the
+trial; for a live account that runs indefinitely, this module anchors it to
+the day live trading began for this symbol, persisted in
+`data/colossus_live_state.json`. Every run re-fetches price history from
+that anchor date through today, replays `Colossus.generate_signals` over
+it (exactly reproducing the backtest's logic, just with "the trial" being
+"since this account started"), and takes the last value as today's target
+leverage -- then checks the account once and places at most one
+rebalancing order if the current position has drifted more than
+`rebalance_band` of equity from `leverage * equity`. Run it on a schedule
+(Windows Task Scheduler; see README) once a trading day -- the same cadence
+the strategy was designed and backtested at (daily bars). See
+docs/live_trading.md for the full setup guide, including how to reset the
+ratchet's anchor date.
 
 Safety: `get_trading_client` defaults to Alpaca's PAPER endpoint
 (`paper=True`). Pointing this at a real (live) account requires passing
@@ -19,21 +30,67 @@ be targeted by a single mistaken flag.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
 
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderSide, TimeInForce
 from alpaca.trading.requests import MarketOrderRequest
 
+from .data import load_ohlcv
+from .strategies import Colossus
+
+STATE_PATH = Path(__file__).resolve().parent.parent / "data" / "colossus_live_state.json"
+
 
 @dataclass
 class LiveTradingConfig:
     symbol: str = "SPY"
-    leverage: float = 1.5
+    base_leverage: float = 1.5
+    step_gain: float = 0.10
+    step: float = 0.2
+    max_leverage: float = 2.0
+    smooth_window: int = 10
     rebalance_band: float = 0.05  # skip rebalancing while drift is under 5% of equity
     paper: bool = True
+
+
+def load_or_init_entry_date(symbol: str, state_path: Path = STATE_PATH) -> str:
+    """The date Colossus's ratchet should treat as "the start of the
+    trial" for `symbol` -- the first time this was ever called for that
+    symbol, persisted from then on so every later call measures cumulative
+    gain from the same fixed point (matching how a backtest trial's start
+    never moves). Delete the symbol's entry (or the whole file) to reset
+    the ratchet back to base_leverage, anchored at the next run's date."""
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    if symbol in state:
+        return state[symbol]
+    entry_date = date.today().isoformat()
+    state[symbol] = entry_date
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=2))
+    return entry_date
+
+
+def compute_target_leverage(config: LiveTradingConfig, entry_date: str) -> float:
+    """Fetch price history from `entry_date` through today and replay
+    `Colossus.generate_signals` over it -- the last value is today's target
+    leverage. Fetched fresh (no cache reuse) since the end date moves every
+    day, unlike the backtest's fixed historical windows."""
+    end_date = (date.today() + timedelta(days=1)).isoformat()
+    df = load_ohlcv(config.symbol, entry_date, end_date, use_cache=False)
+    strategy = Colossus(
+        base_leverage=config.base_leverage,
+        step_gain=config.step_gain,
+        step=config.step,
+        max_leverage=config.max_leverage,
+        smooth_window=config.smooth_window,
+    )
+    return float(strategy.generate_signals(df).iloc[-1])
 
 
 def get_trading_client(config: LiveTradingConfig) -> TradingClient:
@@ -102,20 +159,25 @@ def run_rebalance(config: LiveTradingConfig, dry_run: bool = False) -> dict:
     if not clock.is_open:
         return {"action": "skipped", "reason": "market is closed", "next_open": str(clock.next_open)}
 
+    entry_date = load_or_init_entry_date(config.symbol)
+    leverage = compute_target_leverage(config, entry_date)
+
     account = client.get_account()
     equity = float(account.equity)
     current_value = current_position_value(client, config.symbol)
 
     order_request = compute_rebalance_order(
-        equity, current_value, config.symbol, config.leverage, config.rebalance_band
+        equity, current_value, config.symbol, leverage, config.rebalance_band
     )
     if order_request is None:
         return {
             "action": "skipped",
             "reason": "within rebalance band",
+            "entry_date": entry_date,
+            "leverage": leverage,
             "equity": equity,
             "current_value": current_value,
-            "target_value": config.leverage * equity,
+            "target_value": leverage * equity,
         }
 
     summary = {
@@ -123,9 +185,11 @@ def run_rebalance(config: LiveTradingConfig, dry_run: bool = False) -> dict:
         "symbol": order_request.symbol,
         "side": order_request.side.value,
         "notional": order_request.notional,
+        "entry_date": entry_date,
+        "leverage": leverage,
         "equity": equity,
         "current_value": current_value,
-        "target_value": config.leverage * equity,
+        "target_value": leverage * equity,
     }
     if not dry_run:
         order = client.submit_order(order_request)
@@ -134,9 +198,13 @@ def run_rebalance(config: LiveTradingConfig, dry_run: bool = False) -> dict:
 
 
 def _parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Rebalance one Alpaca account to Juggernaut's target leverage.")
+    parser = argparse.ArgumentParser(description="Rebalance one Alpaca account to Colossus's target leverage.")
     parser.add_argument("--symbol", default="SPY", help="Ticker to hold (default: SPY).")
-    parser.add_argument("--leverage", type=float, default=1.5, help="Target leverage multiple (default: 1.5).")
+    parser.add_argument("--base-leverage", type=float, default=1.5, help="Floor leverage, never gone below (default: 1.5).")
+    parser.add_argument("--step-gain", type=float, default=0.10, help="Cumulative gain fraction that unlocks one more ratchet step (default: 0.10).")
+    parser.add_argument("--step", type=float, default=0.2, help="Leverage added per unlocked ratchet step (default: 0.2).")
+    parser.add_argument("--max-leverage", type=float, default=2.0, help="Ratchet cap (default: 2.0).")
+    parser.add_argument("--smooth-window", type=int, default=10, help="Rolling-mean window (days) the ratchet tracks (default: 10).")
     parser.add_argument(
         "--rebalance-band", type=float, default=0.05,
         help="Skip rebalancing while drift is under this fraction of equity (default: 0.05).",
@@ -155,7 +223,14 @@ if __name__ == "__main__":
     load_dotenv()
     args = _parse_args()
     cfg = LiveTradingConfig(
-        symbol=args.symbol, leverage=args.leverage, rebalance_band=args.rebalance_band, paper=not args.live
+        symbol=args.symbol,
+        base_leverage=args.base_leverage,
+        step_gain=args.step_gain,
+        step=args.step,
+        max_leverage=args.max_leverage,
+        smooth_window=args.smooth_window,
+        rebalance_band=args.rebalance_band,
+        paper=not args.live,
     )
     result = run_rebalance(cfg, dry_run=args.dry_run)
     print(result)

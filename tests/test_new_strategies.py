@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from src.strategies import (
+    Colossus,
     Ensemble,
     Juggernaut,
     TimeSeriesMomentum,
@@ -142,3 +143,34 @@ def test_juggernaut_default_leverage_is_above_one():
     strat = Juggernaut()
     signals = strat.generate_signals(df)
     assert (signals > 1.0).all()
+
+
+def test_colossus_never_drops_below_base_leverage():
+    # A straight decline from day one -- the ratchet never unlocks a single
+    # step, but the floor must still hold at base_leverage throughout.
+    prices = list(np.linspace(100, 50, 60))
+    df = make_price_series(prices)
+    strat = Colossus(base_leverage=1.5, step_gain=0.10, step=0.2, max_leverage=2.0, smooth_window=5)
+    signals = strat.generate_signals(df)
+    assert np.allclose(signals.to_numpy(), 1.5)
+
+
+def test_colossus_ratchets_up_and_never_back_down():
+    # Rally past two step thresholds, then give almost all of it back --
+    # leverage must rise with the rally and then hold, never fall.
+    rally = list(np.linspace(100, 130, 40))   # +30%: unlocks 2 steps at step_gain=0.10
+    pullback = list(np.linspace(129, 105, 40))  # gives back most of the rally
+    df = make_price_series(rally + pullback)
+    strat = Colossus(base_leverage=1.5, step_gain=0.10, step=0.2, max_leverage=2.0, smooth_window=5)
+    signals = strat.generate_signals(df)
+    assert signals.iloc[-1] > 1.5  # ratchet stayed unlocked
+    assert (signals.diff().dropna() >= 0).all()  # never decreases bar-to-bar
+
+
+def test_colossus_caps_at_max_leverage():
+    # A huge rally should unlock far more steps than max_leverage allows for.
+    prices = list(np.linspace(100, 400, 80))
+    df = make_price_series(prices)
+    strat = Colossus(base_leverage=1.5, step_gain=0.10, step=0.2, max_leverage=2.0, smooth_window=5)
+    signals = strat.generate_signals(df)
+    assert signals.iloc[-1] == pytest.approx(2.0)

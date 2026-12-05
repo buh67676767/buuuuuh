@@ -4,10 +4,12 @@ No network/API calls here -- `compute_rebalance_order` takes plain numbers
 and returns an order request (or None), so it's tested the same way as any
 other strategy sizing logic in this repo."""
 
+import json
+
 import pytest
 from alpaca.trading.enums import OrderSide
 
-from src.live_trading import compute_rebalance_order
+from src.live_trading import compute_rebalance_order, load_or_init_entry_date
 
 
 def test_buys_up_to_target_when_underinvested():
@@ -52,3 +54,29 @@ def test_rebalances_once_drift_exceeds_band():
 def test_handles_zero_or_negative_equity_without_erroring():
     assert compute_rebalance_order(equity=0, current_value=0, symbol="SPY", leverage=1.5, rebalance_band=0.05) is None
     assert compute_rebalance_order(equity=-500, current_value=0, symbol="SPY", leverage=1.5, rebalance_band=0.05) is None
+
+
+def test_entry_date_is_created_on_first_call(tmp_path):
+    state_path = tmp_path / "colossus_live_state.json"
+    entry_date = load_or_init_entry_date("SPY", state_path=state_path)
+    assert state_path.exists()
+    assert json.loads(state_path.read_text()) == {"SPY": entry_date}
+
+
+def test_entry_date_is_stable_across_calls(tmp_path):
+    # The whole point of persisting it: a second call (e.g. the next day's
+    # scheduled run) must return the SAME anchor date, not today's date
+    # again, or the ratchet's "since the start of the trial" would reset
+    # every single day.
+    state_path = tmp_path / "colossus_live_state.json"
+    first = load_or_init_entry_date("SPY", state_path=state_path)
+    second = load_or_init_entry_date("SPY", state_path=state_path)
+    assert first == second
+
+
+def test_entry_date_is_tracked_per_symbol(tmp_path):
+    state_path = tmp_path / "colossus_live_state.json"
+    load_or_init_entry_date("SPY", state_path=state_path)
+    load_or_init_entry_date("QQQ", state_path=state_path)
+    state = json.loads(state_path.read_text())
+    assert set(state.keys()) == {"SPY", "QQQ"}

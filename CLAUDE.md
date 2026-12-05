@@ -56,18 +56,30 @@ drawdown, win rate) before ever risking real money.
   `scripts/win_rate_validation.py`. It is a real trade-off (bigger losses
   on the trials it does lose), not a free lunch -- read the doc before
   raising `leverage` past its 1.5 default.
-- `src/live_trading.py` - automates Juggernaut against a real (paper by
-  default) Alpaca account: checks the account once, rebalances to the
-  target leverage if drifted past a band, meant to run on a daily schedule.
-  Defaults to Alpaca's paper endpoint; going live requires both
-  `paper=False` and `ALPACA_CONFIRM_LIVE=yes-i-understand` in the
-  environment. See `docs/live_trading.md` for full setup (API keys, Task
-  Scheduler).
+- `src/strategies.py::Colossus` ("colossus" in the registry) - Juggernaut's
+  1.5x floor plus a leverage ratchet that only ever adds exposure on top
+  (never below), unlocked by the trial's own realized, smoothed gains,
+  capped at 2.0x. Beats buy-and-hold on ~87% and beats Juggernaut(1.5)
+  itself on ~82% of the same 2,336-trial harness -- see
+  `docs/colossus_research.md` and `scripts/colossus_validation.py`. Trade-off:
+  it loses by more than Juggernaut in a real crash that follows a run-up
+  (ratchets up leverage right before the reversal) -- read the doc before
+  raising `max_leverage` past its 2.0 default.
+- `src/live_trading.py` - automates Colossus against a real (paper by
+  default) Alpaca account: checks the account once, recomputes Colossus's
+  current target leverage from price history since this account's own
+  persisted entry date (`data/colossus_live_state.json`), rebalances if
+  drifted past a band, meant to run on a daily schedule. Defaults to
+  Alpaca's paper endpoint; going live requires both `paper=False` and
+  `ALPACA_CONFIRM_LIVE=yes-i-understand` in the environment. See
+  `docs/live_trading.md` for full setup (API keys, Task Scheduler, resetting
+  the ratchet's anchor date).
 
 ## Commands
 - Run a backtest: `python -m src.main --ticker AAPL --start 2019-01-01 --end 2024-12-31 --strategies sma_cross:fast=20,slow=50 rsi_mean_reversion:period=14`
 - Run Gap Rebound / Whipsaw Fade / Pattern Match: `python -m src.run_signal_backtest --start 2023-01-01 --end 2024-12-31`
 - Build the Pattern Match bank: `python -m src.build_pattern_bank --start 2010-01-01 --end 2020-12-31`
-- Rebalance a live (paper by default) Alpaca account to Juggernaut's target: `python -m src.live_trading --symbol SPY --leverage 1.5 --dry-run` (drop `--dry-run` to actually submit); see `docs/live_trading.md`
+- Rebalance a live (paper by default) Alpaca account to Colossus's current target: `python -m src.live_trading --symbol SPY --dry-run` (drop `--dry-run` to actually submit); see `docs/live_trading.md`
+- Reproduce the Colossus validation numbers: `python scripts/colossus_validation.py`
 - Test: `pytest tests/`
 - Lint: `ruff check src/`
