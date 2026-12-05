@@ -41,8 +41,17 @@ jobs:
         run: python -m src.live_trading --symbol SPY
       - name: Persist Colossus ratchet state
         run: |
+          if [ ! -f data/colossus_live_state.json ]; then
+            echo "No state file yet (e.g. the market was closed this run, so" \
+                 "run_rebalance returned before creating it) -- nothing to persist."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/colossus_live_state.json
-          git diff --staged --quiet || git commit -m "Update Colossus live-trading state [skip ci]"
-          git push
+          if git diff --staged --quiet; then
+            echo "State file unchanged -- nothing to commit."
+          else
+            git commit -m "Update Colossus live-trading state [skip ci]"
+            git push
+          fi
