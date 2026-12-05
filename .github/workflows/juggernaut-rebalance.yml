@@ -1,0 +1,34 @@
+name: Juggernaut Alpaca Rebalance
+
+# Runs src/live_trading.py once a day against the Alpaca PAPER account
+# configured via repo secrets. Juggernaut has no entry/exit logic -- this
+# just checks the account and rebalances it back to the target leverage if
+# it's drifted, so a single run (not a long-lived process) is all it needs.
+# See docs/live_trading.md.
+
+on:
+  schedule:
+    # 15:00 UTC daily -- safely after the 9:30am ET market open in either
+    # daylight-saving regime (US and EU don't switch DST on the same date,
+    # so the exact UTC offset for 9:30am ET shifts by an hour for a couple
+    # of weeks each spring/fall), and well before the 4pm ET close.
+    # src/live_trading.py itself checks Alpaca's market clock and no-ops
+    # harmlessly on weekends/holidays or if it ever runs before the open.
+    - cron: "0 15 * * *"
+  workflow_dispatch: {} # lets you trigger a run manually from the Actions tab
+
+jobs:
+  rebalance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Rebalance to target leverage
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        run: python -m src.live_trading --symbol SPY --leverage 1.5

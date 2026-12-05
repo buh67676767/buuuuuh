@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .engine import BacktestResult
+from .engine import BacktestResult, PeriodResult
 
 TRADING_DAYS_PER_YEAR = 252
 
@@ -88,3 +88,71 @@ def rolling_window_returns(result: BacktestResult, window_days: int = 126) -> di
 def rolling_window_table(results: list[BacktestResult], window_days: int = 126) -> pd.DataFrame:
     rows = [rolling_window_returns(r, window_days) for r in results]
     return pd.DataFrame(rows).set_index("strategy")
+
+
+def periodic_table(period_results: list[PeriodResult]) -> pd.DataFrame:
+    """One row per period: start/end dates, return %, trades, win rate -- from
+    independent, cash-reset trials (see engine.run_periodic_backtest)."""
+    rows = []
+    for pr in period_results:
+        m = compute_metrics(pr.result)
+        rows.append(
+            {
+                "period": pr.label,
+                "start": pr.start.date(),
+                "end": (pr.end - pd.Timedelta(days=1)).date(),
+                "return_pct": m["total_return_pct"],
+                "max_drawdown_pct": m["max_drawdown_pct"],
+                "num_trades": m["num_transactions"],
+                "win_rate_pct": m["win_rate_pct"],
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def total_pnl(period_results: list[PeriodResult]) -> float:
+    """Sum of each period's dollar profit/loss (ending equity minus that
+    period's starting cash), added together across the whole date range --
+    distinct from a compounding total return, since each period resets to the
+    same starting cash rather than carrying the previous period's balance forward."""
+    return sum(pr.result.equity_curve.iloc[-1] - pr.result.initial_cash for pr in period_results) if period_results else 0.0
+
+
+def period_pnls(period_results: list[PeriodResult]) -> list[float]:
+    """Dollar profit/loss of each individual period, in chronological order --
+    the per-period breakdown that total_pnl sums into one number."""
+    return [pr.result.equity_curve.iloc[-1] - pr.result.initial_cash for pr in period_results]
+
+
+def cumulative_period_pnls(period_results: list[PeriodResult]) -> list[float]:
+    """Running total of period_pnls -- each point is the sum of every period's
+    profit/loss up to and including that one, ending at the same figure as
+    total_pnl. Each period itself still resets to fresh cash; only this
+    running sum accumulates."""
+    cumulative = []
+    running = 0.0
+    for pnl in period_pnls(period_results):
+        running += pnl
+        cumulative.append(running)
+    return cumulative
+
+
+def periodic_summary(period_results: list[PeriodResult]) -> dict:
+    """Spread of per-period returns across independent, cash-reset trials --
+    this is the direct answer to 'how much does the result vary period to
+    period', distinct from rolling_window_returns which slices one continuous
+    compounding run instead of resetting capital each time."""
+    if not period_results:
+        return {
+            "n_periods": 0, "mean_pct": np.nan, "std_pct": np.nan,
+            "best_pct": np.nan, "worst_pct": np.nan, "win_rate_pct": np.nan,
+        }
+    returns = pd.Series([compute_metrics(pr.result)["total_return_pct"] for pr in period_results])
+    return {
+        "n_periods": len(returns),
+        "mean_pct": round(returns.mean(), 2),
+        "std_pct": round(returns.std(), 2) if len(returns) > 1 else np.nan,
+        "best_pct": round(returns.max(), 2),
+        "worst_pct": round(returns.min(), 2),
+        "win_rate_pct": round((returns > 0).mean() * 100, 2),
+    }

@@ -36,6 +36,23 @@ class BacktestResult:
     strategy_name: str
 
 
+@dataclass
+class PeriodResult:
+    label: str
+    start: pd.Timestamp
+    end: pd.Timestamp  # exclusive
+    result: BacktestResult
+
+
+PERIOD_OFFSETS = {
+    "day": pd.DateOffset(days=1),
+    "week": pd.DateOffset(weeks=1),
+    "fortnight": pd.DateOffset(weeks=2),
+    "month": pd.DateOffset(months=1),
+    "year": pd.DateOffset(years=1),
+}
+
+
 def run_backtest(
     df: pd.DataFrame,
     strategy: Strategy,
@@ -43,12 +60,76 @@ def run_backtest(
     commission_pct: float = 0.001,
     slippage_pct: float = 0.0005,
 ) -> BacktestResult:
-    """Run `strategy` over `df` (columns: open, high, low, close, volume)."""
+    """Run `strategy` over the full `df` (columns: open, high, low, close, volume)."""
     raw_signal = strategy.generate_signals(df)
     # Shift by one bar: a signal computed using bar i's close can only be
     # acted on starting at bar i+1's open.
     executed_target = raw_signal.shift(1).fillna(0)
+    return _simulate(df, executed_target, initial_cash, commission_pct, slippage_pct, strategy.name)
 
+
+def generate_period_bounds(index: pd.DatetimeIndex, period: str) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """Consecutive, non-overlapping [start, end) date ranges of length `period`
+    covering `index`, starting from the index's first date."""
+    if period not in PERIOD_OFFSETS:
+        raise ValueError(f"Unknown period '{period}'. Choose from {list(PERIOD_OFFSETS)}")
+    offset = PERIOD_OFFSETS[period]
+    cursor = index[0]
+    end_of_data = index[-1]
+    bounds = []
+    while cursor <= end_of_data:
+        period_end = cursor + offset
+        bounds.append((cursor, period_end))
+        cursor = period_end
+    return bounds
+
+
+def run_periodic_backtest(
+    df: pd.DataFrame,
+    strategy: Strategy,
+    period: str,
+    initial_cash: float = 10_000,
+    commission_pct: float = 0.001,
+    slippage_pct: float = 0.0005,
+) -> list[PeriodResult]:
+    """Run `strategy` as a series of independent trials, one per `period`
+    (day/week/fortnight/month/year): cash and position reset to fresh at the
+    start of every period, so each period's return is directly comparable --
+    this answers "how does this strategy typically do over a month", not
+    "what's the cumulative result of running it continuously".
+
+    Signals are computed once over the FULL history (so indicators like a
+    50-day SMA keep proper lookback and aren't crippled by a short period's
+    worth of data) -- only the simulated cash/position ledger resets at each
+    period boundary, not the underlying signal computation.
+    """
+    raw_signal = strategy.generate_signals(df)
+    executed_target = raw_signal.shift(1).fillna(0)
+
+    results = []
+    for start, end in generate_period_bounds(df.index, period):
+        mask = (df.index >= start) & (df.index < end)
+        if not mask.any():
+            continue
+        df_slice = df.loc[mask]
+        target_slice = executed_target.loc[mask]
+        result = _simulate(df_slice, target_slice, initial_cash, commission_pct, slippage_pct, strategy.name)
+        label_end = (end - pd.Timedelta(days=1)).date()
+        results.append(PeriodResult(label=f"{start.date()} to {label_end}", start=start, end=end, result=result))
+    return results
+
+
+def _simulate(
+    df: pd.DataFrame,
+    executed_target: pd.Series,
+    initial_cash: float,
+    commission_pct: float,
+    slippage_pct: float,
+    strategy_name: str,
+) -> BacktestResult:
+    """Core fill/accounting loop, shared by a single continuous run and each
+    independent period of a periodic run. `executed_target` must already be
+    shifted/causal -- this function just executes it bar by bar."""
     cash = float(initial_cash)
     shares = 0.0
     avg_cost = 0.0
@@ -128,5 +209,5 @@ def run_backtest(
         trades=trades,
         realized_pnls=realized_pnls,
         initial_cash=initial_cash,
-        strategy_name=strategy.name,
+        strategy_name=strategy_name,
     )

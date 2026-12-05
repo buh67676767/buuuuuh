@@ -9,7 +9,36 @@ engine runs it bar-by-bar over historical OHLCV data — a strategy's signal for
 bar *i* may only use data up to bar *i*, and the engine fills at bar *i+1*'s
 open, so results can't be inflated by accidentally peeking at the future.
 
-Built-in strategies: `buy_and_hold`, `sma_cross`, `rsi_mean_reversion`, `bollinger_breakout`.
+Built-in strategies: `buy_and_hold`, `sma_cross`, `rsi_mean_reversion`,
+`bollinger_breakout`, `bollinger_breakout_short`, `voltarget_buyhold`,
+`trend_voltarget`, `ts_momentum`, `zscore_meanrev`, `ensemble`,
+`juggernaut`. The middle five support continuous (not just -1/0/1) position
+sizing for volatility-targeted and leveraged exposure -- see
+[`docs/vol_target_research.md`](docs/vol_target_research.md) for a pre-2020
+research pass that benchmarks them against average hedge fund returns.
+
+**`juggernaut`** is the lab's magnum opus so far: constant leverage, always
+long, no trend filter or vol targeting at all. It was the only design (out
+of a dozen tried) that beat plain buy-and-hold's *total return* on ~9 out
+of 10 independent (ticker, time-window) trials across 2,336 held-out tests
+-- every attempt at risk management (trend filters, vol targeting,
+drawdown stops) scored worse on that specific metric. It also loses by
+more than buy-and-hold on the trials it does lose, since leverage cuts
+both ways -- see [`docs/win_rate_research.md`](docs/win_rate_research.md)
+for the full methodology, the designs that were rejected, and the
+tail-risk numbers before using `leverage` above the 1.5 default.
+
+To run Juggernaut automatically against a real, updating market (a paper
+-- fake-money, by default -- Alpaca account) instead of only backtesting
+it, see [`docs/live_trading.md`](docs/live_trading.md).
+
+Three more, portfolio-level daily strategies -- `gap_rebound`, `whipsaw_fade`,
+and `pattern_match` -- are backtested separately via
+`python -m src.run_signal_backtest`; see
+[`docs/signal_strategies.md`](docs/signal_strategies.md). Paper-trading /
+backtest only, experimental -- each one can be enabled/disabled independently
+in `config/settings.yaml`. `pattern_match` needs a historical lookup bank
+built first: `python -m src.build_pattern_bank`.
 
 ## Setup
 

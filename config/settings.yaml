@@ -9,3 +9,30 @@ backtest:
   commission_pct: 0.001   # 0.1% per trade, applied on notional value
   slippage_pct: 0.0005    # 0.05% adverse slippage per trade
   default_interval: "1d"
+
+# Gap Rebound, Whipsaw Fade, and Pattern Match -- see docs/signal_strategies.md
+# (Gap Rebound / Whipsaw Fade also have claude_code_handoff/STRATEGY_SPEC.md).
+# Paper-trading / backtest only. Never connect these to a real-money account.
+signal_strategies:
+  universe: []  # empty = use the built-in Nasdaq-100 snapshot in src/signal_config.py
+  vol_window: 20                        # returns used for volatility
+  max_position_fraction: 0.25           # 1.0 reproduces the backtest (no cap)
+  transaction_cost_pct_round_trip: 0.001 # matches the backtest's cost assumption
+  gap_rebound:
+    enabled: true
+    capital: 10000      # set this to the amount you want this strategy to paper-trade with
+    z_threshold: -1.0   # buy if z_gap below this
+  whipsaw_fade:
+    enabled: true
+    capital: 10000      # set this to the amount you want this strategy to paper-trade with
+    down_threshold: -1.0   # yesterday's z must be below this
+    up_threshold: 1.0      # today's z must be above this
+    decision_time_et: "15:50"  # informational only -- see docs/signal_strategies.md
+  pattern_match:
+    enabled: false       # off by default -- requires a prebuilt bank, see src/build_pattern_bank.py
+    capital: 10000        # set this to the amount you want this strategy to paper-trade with
+    pattern_days: 3        # days of history that form a pattern
+    up_threshold: 0.1      # buy if the matched bucket's avg next-day z is above this
+    down_threshold: -0.1   # short if the matched bucket's avg next-day z is below this
+    min_matches: 30        # a bucket needs at least this many historical cases to be trusted
+    bank_path: "data/pattern_bank/nasdaq100_2010_2020_3day_bank.csv"

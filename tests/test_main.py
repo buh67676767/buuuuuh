@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from src.engine import run_backtest
-from src.strategies import BuyAndHold, SmaCross
+from src.strategies import BollingerBreakoutShort, BuyAndHold, SmaCross
 
 
 def make_price_series(prices):
@@ -56,6 +56,29 @@ def test_sma_cross_flat_before_warmup():
     strat = SmaCross(fast=3, slow=5)
     signals = strat.generate_signals(df)
     assert (signals.iloc[:4] == 0).all()
+
+
+def test_bollinger_breakout_short_shorts_on_large_drop():
+    # Flat baseline (zero vol) then a one-bar crash well below the lower band,
+    # then a recovery -- the crash should trigger a short, and the bounce back
+    # toward the baseline should close it (price crossing back above the mid band).
+    prices = [100.0] * 25 + [40.0] + [100.0] * 5
+    df = make_price_series(prices)
+    strat = BollingerBreakoutShort(period=20, num_std=2.0)
+    signals = strat.generate_signals(df)
+    assert signals.iloc[25] == -1
+    assert signals.iloc[-1] == 0
+
+
+def test_bollinger_breakout_short_still_longs_on_large_spike():
+    # Same shape, mirrored: a one-bar spike above the upper band should still go
+    # long, same as the plain (long-only) BollingerBreakout.
+    prices = [100.0] * 25 + [160.0] + [100.0] * 5
+    df = make_price_series(prices)
+    strat = BollingerBreakoutShort(period=20, num_std=2.0)
+    signals = strat.generate_signals(df)
+    assert signals.iloc[25] == 1
+    assert signals.iloc[-1] == 0
 
 
 def test_commission_reduces_equity():

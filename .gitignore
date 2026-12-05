@@ -28,10 +28,12 @@ desktop.ini
 
 # Data and models (large files)
 data/raw/*
+data/pattern_bank/*
 models/*.pt
 models/*.bin
 models/*.onnx
 !data/raw/.gitkeep
+!data/pattern_bank/.gitkeep
 !models/.gitkeep
 
 # Notebooks checkpoints
@@ -40,3 +42,5 @@ models/*.onnx
 # Logs
 *.log
 logs/
+streamlit_log.txt
+*.pid
